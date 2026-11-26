@@ -1,6 +1,6 @@
 // BEGIN LOCAL CONTEXT PANEL
 ;
-/* Sidebar Memory & Rules button + theme-adaptive popover above MCP / Fast switch / Settings. */
+/* Sidebar Rules, Skills, Workflows & Customization States popover above MCP / Fast switch / Settings. */
 ;(() => {
   'use strict';
   if (window.self !== window.top) return;
@@ -11,18 +11,16 @@
 
   let alive = true;
   let open = false;
-  let activeTab = 'memories';
+  let activeTab = 'rules';
   let filterText = '';
   let loading = false;
-  let busyId = '';
-  let confirmDeleteId = '';
   let errorText = '';
   let expanded = new Set();
 
-  let memories = [];
   let rules = [];
   let skills = [];
   let workflows = [];
+  let loadedStates = [];
 
   let csrf = '';
   let host = null;
@@ -101,6 +99,7 @@
     if (sc.projectScope) return 'project';
     if (sc.localScope) return 'local';
     if (sc.allScope) return 'all';
+    if (typeof sc === 'string') return sc.toLowerCase();
     if (item?.customizationScope) {
       return String(item.customizationScope)
         .replace(/^CUSTOMIZATION_SCOPE_/, '')
@@ -129,21 +128,20 @@
     }
   }
 
-  function normalizeMemory(m) {
-    const content = String(m?.textMemory?.content || '').trim();
-    const title = String(m?.title || '').trim() || 'Untitled memory';
-    const scope = extractScope(m);
-    const filePath = extractPath(m);
+  function normalizeRule(m) {
+    const content = String(m?.textMemory?.content || m?.content || '').trim();
+    const title = String(m?.title || '').trim() || 'Untitled rule';
+    const scope = typeof m?.scope === 'string' ? m.scope : extractScope(m);
+    const filePath = m?.filePath || extractPath(m);
     const updated = formatDate(m?.metadata?.lastModified || m?.metadata?.createdAt);
     return {
-      key: `mem:${m?.memoryId || title}:${filePath}`,
-      id: String(m?.memoryId || '').trim(),
+      key: `rule:${m?.memoryId || title}:${filePath}`,
       title,
       content,
       scope,
       filePath,
       updated,
-      discoveredIn: String(m?.discoveredIn || '').trim(),
+      isBuiltin: false,
     };
   }
 
@@ -159,13 +157,31 @@
         : extractScope(w) || (w?.discoveredIn ? String(w.discoveredIn) : kind);
     return {
       key: `${kind}:${filePath || name}`,
-      id: filePath || name,
       title: name,
       desc,
       content,
       filePath,
       badge,
       isBuiltin: Boolean(w?.isBuiltin),
+    };
+  }
+
+  function normalizeLoaded(st) {
+    const name = String(st?.name || 'Unnamed').trim();
+    const rawType = String(st?.type || '').replace(/^REFRESH_CUSTOMIZATION_TYPE_/, '').toLowerCase();
+    const rawStatus = String(st?.status || '').replace(/^LOADED_CUSTOMIZATION_STATUS_/, '').toLowerCase();
+    const filePath = String(st?.path || '').trim();
+    const err = String(st?.errorDetail || '').trim();
+    const badge = st?.pluginName ? `${rawType} · ${st.pluginName}` : rawType || 'item';
+    return {
+      key: `loaded:${rawType}:${filePath || name}`,
+      title: name,
+      desc: err ? `Error: ${err}` : rawStatus || 'loaded',
+      content: err || '',
+      filePath,
+      badge,
+      isError: Boolean(err || /error|fail/i.test(rawStatus)),
+      isBuiltin: false,
     };
   }
 
@@ -196,49 +212,42 @@
       const workspaceUris = await getWorkspaceUris();
       const wsBody = JSON.stringify({ workspaceUris, enablePersonal: true });
       const skillsBody = JSON.stringify({ workspaceUris, includeShadowed: false, enablePersonal: true });
+      const statesBody = JSON.stringify({ workspaceUris });
 
-      const [memRes, ruleRes, skillRes, wfRes] = await Promise.all([
-        lsRpc('GetCascadeMemories', '{}').catch((err) => {
-          errorText = String(err?.message || err);
-          return null;
-        }),
+      const [ruleRes, skillRes, wfRes, stateRes, localRes] = await Promise.all([
         lsRpc('GetAllRules', wsBody).catch(() => null),
         lsRpc('GetAllSkills', skillsBody).catch(() => null),
         lsRpc('GetAllWorkflows', wsBody).catch(() => null),
+        lsRpc('GetCustomizationStates', statesBody).catch(() => null),
+        ipc && typeof ipc.invoke === 'function'
+          ? ipc.invoke('ctx-panel:scan-local').catch(() => null)
+          : Promise.resolve(null),
       ]);
 
-      if (memRes) {
-        errorText = '';
-        memories = (Array.isArray(memRes.memories) ? memRes.memories : []).map(normalizeMemory);
+      errorText = '';
+      const rpcRules = (Array.isArray(ruleRes?.memories) ? ruleRes.memories : []).map(normalizeRule);
+      const localRules = (Array.isArray(localRes?.rules) ? localRes.rules : []).map(normalizeRule);
+      const seenPaths = new Set(rpcRules.map((r) => r.filePath.toLowerCase()).filter(Boolean));
+      for (const lr of localRules) {
+        if (!lr.filePath || !seenPaths.has(lr.filePath.toLowerCase())) {
+          rpcRules.push(lr);
+        }
       }
-      if (ruleRes) {
-        rules = (Array.isArray(ruleRes.memories) ? ruleRes.memories : []).map(normalizeMemory);
-      }
+      rules = rpcRules;
+
       if (skillRes) {
         skills = (Array.isArray(skillRes.skills) ? skillRes.skills : []).map((s) => normalizeWorkflow(s, 'skill'));
       }
       if (wfRes) {
         workflows = (Array.isArray(wfRes.workflows) ? wfRes.workflows : []).map((w) => normalizeWorkflow(w, 'workflow'));
       }
+      if (stateRes) {
+        loadedStates = (Array.isArray(stateRes.states) ? stateRes.states : []).map(normalizeLoaded);
+      }
+    } catch (err) {
+      errorText = String(err?.message || err || 'Failed to load context');
     } finally {
       loading = false;
-      render();
-    }
-  }
-
-  async function deleteMemory(mem) {
-    if (!mem.id || busyId) return;
-    busyId = mem.id;
-    confirmDeleteId = '';
-    errorText = '';
-    render();
-    try {
-      await lsRpc('DeleteCascadeMemory', JSON.stringify({ memoryId: mem.id }));
-      memories = memories.filter((m) => m.id !== mem.id);
-    } catch (err) {
-      errorText = String(err?.message || err || 'Delete failed');
-    } finally {
-      busyId = '';
       render();
     }
   }
@@ -299,18 +308,16 @@
       document.querySelector('.agy-inset-shell > div:first-child');
     const root = sidebar || document;
     const candidates = root.querySelectorAll('button, a, [role="button"]');
+    const skipIds = new Set([
+      'agy-sessions-panel-btn-host',
+      'agy-runtime-panel-btn-host',
+      'agy-ctx-panel-btn-host',
+      'agy-mcp-panel-btn-host',
+      'agy-fast-switch-btn-host',
+    ]);
     let best = null;
     for (const el of candidates) {
-      if (
-        el.id === 'agy-ctx-panel-btn-host' ||
-        el.closest('#agy-ctx-panel-btn-host') ||
-        el.id === 'agy-mcp-panel-btn-host' ||
-        el.closest('#agy-mcp-panel-btn-host') ||
-        el.id === 'agy-fast-switch-btn-host' ||
-        el.closest('#agy-fast-switch-btn-host')
-      ) {
-        continue;
-      }
+      if (skipIds.has(el.id) || [...skipIds].some((id) => el.closest('#' + id))) continue;
       const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
       if (/^Settings$/i.test(txt)) {
         const r = el.getBoundingClientRect();
@@ -344,11 +351,9 @@
     return s;
   }
 
-  function iconBrain(size = 15) {
+  function iconBook(size = 15) {
     return svgEl([
-      { d: 'M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z' },
-      { d: 'M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z' },
-      { d: 'M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4' },
+      { d: 'M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20' },
     ], size);
   }
 
@@ -357,22 +362,6 @@
       { d: 'M21 12a9 9 0 1 1-2.64-6.36' },
       { d: 'M21 3v6h-6' },
     ], size);
-  }
-
-  function iconTrash(size = 13) {
-    return svgEl([
-      { d: 'M3 6h18' },
-      { d: 'M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2' },
-      { d: 'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6' },
-    ], size);
-  }
-
-  function iconCheck(size = 12) {
-    return svgEl([{ d: 'M20 6L9 17l-5-5' }], size, 2);
-  }
-
-  function iconX(size = 12) {
-    return svgEl([{ d: 'M18 6L6 18' }, { d: 'M6 6l12 12' }], size, 2);
   }
 
   function iconOpen(size = 12) {
@@ -511,10 +500,6 @@
           background: color-mix(in srgb, var(--cp-fg) 10%, transparent);
           color: var(--cp-fg);
         }
-        .cp-icon-btn.danger:hover {
-          background: color-mix(in srgb, #ff5d73 16%, transparent);
-          color: #ff7b8d;
-        }
         .cp-list {
           display: flex;
           flex-direction: column;
@@ -532,6 +517,9 @@
           border-radius: 8px;
           border: 1px solid color-mix(in srgb, var(--cp-border) 34%, transparent);
           background: color-mix(in srgb, var(--cp-card) 60%, transparent);
+        }
+        .cp-card[data-err="true"] {
+          border-color: color-mix(in srgb, #ff7b8d 45%, var(--cp-border));
         }
         .cp-card-top {
           display: flex;
@@ -580,6 +568,7 @@
           overflow: hidden;
           word-break: break-word;
         }
+        .cp-preview.err { color: #ff8596; }
         .cp-body {
           font-size: 11px;
           color: var(--cp-fg);
@@ -653,7 +642,7 @@
           word-break: break-word;
         }
       </style>
-      <div class="cp-panel" hidden role="dialog" aria-label="Context and Memory Manager">
+      <div class="cp-panel" hidden role="dialog" aria-label="Context, Rules and Skills Manager">
         <div class="cp-head"></div>
         <div class="cp-tabs"></div>
         <input class="cp-search" type="search" placeholder="Filter by name, content, or path..." />
@@ -663,8 +652,7 @@
       </div>
     `;
 
-    const searchInput = shadow.querySelector('.cp-search');
-    searchInput.addEventListener('input', (e) => {
+    shadow.querySelector('.cp-search').addEventListener('input', (e) => {
       filterText = String(e.target.value || '');
       renderList();
     });
@@ -702,7 +690,6 @@
 
   function togglePanel(next) {
     open = typeof next === 'boolean' ? next : !open;
-    confirmDeleteId = '';
     errorText = '';
     if (open) {
       ensurePopoverHost();
@@ -726,9 +713,9 @@
     const pill = btnShadow.querySelector('.cp-nav-pill');
     if (label) label.hidden = Boolean(narrow);
     if (pill) {
-      pill.textContent = `${memories.length}·${rules.length}`;
+      pill.textContent = `${rules.length}·${skills.length}`;
       pill.hidden = Boolean(narrow);
-      pill.title = `${memories.length} memories, ${rules.length} rules, ${skills.length} skills, ${workflows.length} workflows`;
+      pill.title = `${rules.length} rules, ${skills.length} skills, ${workflows.length} workflows`;
     }
   }
 
@@ -739,13 +726,13 @@
 
     const q = filterText.trim().toLowerCase();
     const rawItems =
-      activeTab === 'memories'
-        ? memories
-        : activeTab === 'rules'
-          ? rules
-          : activeTab === 'skills'
-            ? skills
-            : workflows;
+      activeTab === 'rules'
+        ? rules
+        : activeTab === 'skills'
+          ? skills
+          : activeTab === 'workflows'
+            ? workflows
+            : loadedStates;
 
     const items = q
       ? rawItems.filter((it) => {
@@ -770,6 +757,7 @@
     for (const item of items) {
       const card = document.createElement('div');
       card.className = 'cp-card';
+      if (item.isError) card.dataset.err = 'true';
 
       const top = document.createElement('div');
       top.className = 'cp-card-top';
@@ -828,51 +816,13 @@
         actions.appendChild(expBtn);
       }
 
-      if (activeTab === 'memories' && item.id) {
-        if (confirmDeleteId === item.id) {
-          const okBtn = document.createElement('button');
-          okBtn.type = 'button';
-          okBtn.className = 'cp-icon-btn danger';
-          okBtn.title = 'Confirm delete memory';
-          okBtn.appendChild(iconCheck(12));
-          okBtn.onclick = (e) => {
-            e.stopPropagation();
-            void deleteMemory(item);
-          };
-          const cancelBtn = document.createElement('button');
-          cancelBtn.type = 'button';
-          cancelBtn.className = 'cp-icon-btn';
-          cancelBtn.title = 'Cancel';
-          cancelBtn.appendChild(iconX(12));
-          cancelBtn.onclick = (e) => {
-            e.stopPropagation();
-            confirmDeleteId = '';
-            renderList();
-          };
-          actions.append(okBtn, cancelBtn);
-        } else {
-          const delBtn = document.createElement('button');
-          delBtn.type = 'button';
-          delBtn.className = 'cp-icon-btn danger';
-          delBtn.title = 'Delete memory';
-          delBtn.disabled = busyId === item.id;
-          delBtn.appendChild(iconTrash(13));
-          delBtn.onclick = (e) => {
-            e.stopPropagation();
-            confirmDeleteId = item.id;
-            renderList();
-          };
-          actions.appendChild(delBtn);
-        }
-      }
-
       top.appendChild(actions);
       card.appendChild(top);
 
       const snippet = item.desc || item.content;
       if (!isExp && snippet) {
         const prev = document.createElement('div');
-        prev.className = 'cp-preview';
+        prev.className = 'cp-preview' + (item.isError ? ' err' : '');
         prev.textContent = snippet.replace(/\s+/g, ' ');
         card.appendChild(prev);
       }
@@ -915,7 +865,7 @@
     const head = shadow.querySelector('.cp-head');
     const title = document.createElement('span');
     title.className = 'cp-head-title';
-    title.textContent = 'Memories & Rules';
+    title.textContent = 'Rules & Skills';
     const spacer = document.createElement('span');
     spacer.className = 'cp-spacer';
     const refBtn = document.createElement('button');
@@ -924,14 +874,14 @@
     refBtn.title = 'Refresh';
     refBtn.appendChild(iconRefresh(13));
     refBtn.onclick = () => void refreshState(true);
-    head.replaceChildren(iconBrain(14), title, spacer, refBtn);
+    head.replaceChildren(iconBook(14), title, spacer, refBtn);
 
     const tabsEl = shadow.querySelector('.cp-tabs');
     const tabDefs = [
-      { id: 'memories', label: 'Memories', count: memories.length },
       { id: 'rules', label: 'Rules', count: rules.length },
       { id: 'skills', label: 'Skills', count: skills.length },
       { id: 'workflows', label: 'Flows', count: workflows.length },
+      { id: 'loaded', label: 'Loaded', count: loadedStates.length },
     ];
     const tabNodes = tabDefs.map((t) => {
       const b = document.createElement('button');
@@ -946,7 +896,6 @@
       b.append(l, c);
       b.onclick = () => {
         activeTab = t.id;
-        confirmDeleteId = '';
         render();
       };
       return b;
@@ -967,9 +916,9 @@
       const dirBtn = document.createElement('button');
       dirBtn.type = 'button';
       dirBtn.className = 'cp-btn cp-btn-ghost';
-      dirBtn.title = 'Open ~/.gemini/antigravity';
-      dirBtn.append(iconFolder(13), document.createTextNode(activeTab === 'memories' ? 'Memories dir' : '~/.gemini'));
-      dirBtn.onclick = () => void openGeminiDir(activeTab === 'memories' ? 'memories' : 'root');
+      dirBtn.title = activeTab === 'rules' ? 'Open ~/.gemini/config' : 'Open ~/.gemini/antigravity';
+      dirBtn.append(iconFolder(13), document.createTextNode(activeTab === 'rules' ? 'Config dir' : '~/.gemini'));
+      dirBtn.onclick = () => void openGeminiDir(activeTab === 'rules' ? 'config' : 'root');
       footNodes.push(dirBtn);
     }
     foot.replaceChildren(...footNodes);
@@ -1041,11 +990,11 @@
         </style>
         <button class="cp-nav-btn" type="button" aria-expanded="false">
           <span class="cp-nav-ico"></span>
-          <span class="cp-nav-label">Memory</span>
+          <span class="cp-nav-label">Rules</span>
           <span class="cp-nav-pill">0·0</span>
         </button>
       `;
-      btnShadow.querySelector('.cp-nav-ico').appendChild(iconBrain(15));
+      btnShadow.querySelector('.cp-nav-ico').appendChild(iconBook(15));
       btnShadow.querySelector('.cp-nav-btn').addEventListener('click', (e) => {
         e.stopPropagation();
         togglePanel();
@@ -1068,7 +1017,6 @@
     const container = anchor.parentElement;
     if (!container) return;
 
-    // Stack above MCP (if installed), else above Fast switch, else above Settings.
     const mcpHost = document.getElementById('agy-mcp-panel-btn-host');
     const fsHost = document.getElementById('agy-fast-switch-btn-host');
     const targetBefore =

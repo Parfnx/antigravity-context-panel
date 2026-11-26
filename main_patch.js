@@ -1,6 +1,6 @@
 // BEGIN LOCAL CONTEXT PANEL
 ;
-/* Main-process IPC helpers for opening rule/skill/workflow/memory files safely. */
+/* Main-process IPC helpers for scanning local rules/memories and opening customization files safely. */
 ;(() => {
   'use strict';
   if (global.__agyCtxPanelMainInstalled) return;
@@ -40,6 +40,26 @@
     return path.resolve(p);
   }
 
+  ipcMain.removeHandler('ctx-panel:scan-local');
+  ipcMain.handle('ctx-panel:scan-local', async (event) => {
+    assertOrigin(event);
+    const home = os.homedir();
+    const localRules = [];
+    const ruleCandidates = [
+      { title: 'Global GEMINI.md (~/.gemini/config)', file: path.join(home, '.gemini', 'config', 'GEMINI.md'), scope: 'global' },
+      { title: 'User GEMINI.md (~/.gemini)', file: path.join(home, '.gemini', 'GEMINI.md'), scope: 'global' },
+    ];
+    for (const c of ruleCandidates) {
+      try {
+        if (fs.existsSync(c.file) && fs.statSync(c.file).isFile()) {
+          const content = fs.readFileSync(c.file, 'utf8');
+          localRules.push({ title: c.title, filePath: c.file, scope: c.scope, content });
+        }
+      } catch {}
+    }
+    return { rules: localRules };
+  });
+
   ipcMain.removeHandler('ctx-panel:open-path');
   ipcMain.handle('ctx-panel:open-path', async (event, payload) => {
     assertOrigin(event);
@@ -59,7 +79,7 @@
   ipcMain.handle('ctx-panel:open-gemini-dir', async (event, payload) => {
     assertOrigin(event);
     const home = os.homedir();
-    const sub = payload?.sub === 'memories' ? path.join('.gemini', 'antigravity', 'memories') : path.join('.gemini', 'antigravity');
+    const sub = payload?.sub === 'config' ? path.join('.gemini', 'config') : path.join('.gemini', 'antigravity');
     const dir = path.join(home, sub);
     const fallback = path.join(home, '.gemini');
     const target = fs.existsSync(dir) ? dir : fallback;

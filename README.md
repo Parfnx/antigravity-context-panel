@@ -1,12 +1,12 @@
-# Antigravity Context & Memory Panel
+# Antigravity Context & Rules Panel
 
-Standalone `Memory` button in the Antigravity left sidebar (above `MCP` / `Fast switch` / `Settings`) with a popover to browse, search, and clean Cascade memories, rules, skills, and workflows.
+Standalone `Rules` button in the Antigravity left sidebar (above `MCP` / `Fast switch` / `Settings`) with a popover to browse, search, and open active rules, skills, workflows, and customization load states.
 
 ## Features
-- **Memories** (`GetCascadeMemories`, `DeleteCascadeMemory`): inspect saved Cascade memories, filter by text/path, expand full content, and delete with two-step confirmation.
-- **Rules** (`GetAllRules`): browse active global and workspace rules and open rule files directly.
+- **Rules** (`GetAllRules` + local `~/.gemini/config/GEMINI.md` fallback): inspect active global and workspace rules and open files directly.
 - **Skills** (`GetAllSkills`) & **Flows** (`GetAllWorkflows`): search installed skills (`SKILL.md`) and workflows and open local files.
-- Theme-adaptive UI; compatible with `antigravity-mcp-panel`, `antigravity-fast-switch`, and `antigravity-ascii-wallpapers`.
+- **Loaded** (`GetCustomizationStates`): inspect loaded customizations and plugin/rule error details.
+- Theme-adaptive UI; compatible with `antigravity-mod-manager` and all sibling sidebar panels.
 
 ## Requirements
 - Windows 10/11
